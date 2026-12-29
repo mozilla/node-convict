@@ -12,11 +12,36 @@ const cloneDeep = require('lodash.clonedeep')
 // Forbidden key paths, for protection against prototype pollution
 const ALLOWED_OPTION_STRICT = 'strict'
 const ALLOWED_OPTION_WARN = 'warn'
+const SENSITIVE_VALUE = '[Sensitive]'
+const DESCRIPTION_COLUMNS = ['property', 'value', 'doc']
 
 function assert(assertion, err_msg) {
   if (!assertion) {
     throw new Error(err_msg)
   }
+}
+
+function tableCell(value) {
+  const text = isObj(value) ? JSON.stringify(value) : value
+  return String(text)
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|')
+    .replace(/\r\n?|\n/g, '\\n')
+}
+
+function formatTable(columns, rows) {
+  const widths = columns.map(column => column.length)
+  rows.forEach(row => {
+    row.forEach((cell, i) => {
+      widths[i] = Math.max(widths[i], cell.length)
+    })
+  })
+
+  const divider = widths.map(width => '-'.repeat(width))
+  return [columns, divider].concat(rows).map(row => {
+    const cells = row.map((cell, i) => cell + ' '.repeat(widths[i] - cell.length))
+    return '| ' + cells.join(' | ') + ' |'
+  }).join('\n')
 }
 
 // format can be a:
@@ -486,6 +511,40 @@ const convict = function convict(def, opts) {
     },
 
     /**
+     * Describes the declared properties in schema order, one row per leaf.
+     */
+    describeConfig: function(columns = DESCRIPTION_COLUMNS) {
+      if (!Array.isArray(columns) || !columns.length ||
+          !Array.from(columns).every(column => DESCRIPTION_COLUMNS.includes(column))) {
+        throw new Error('Expected columns to be a non-empty array of property, value or doc')
+      }
+
+      const rows = []
+      const visit = (properties, values, prefix) => {
+        Object.keys(properties).forEach(key => {
+          const field = properties[key]
+          const property = prefix + key
+          let value
+          if (this._sensitive.has(property)) {
+            value = SENSITIVE_VALUE
+          } else if (isObj(values) && Object.prototype.hasOwnProperty.call(values, key)) {
+            value = values[key]
+          }
+          if (field._cvtProperties) {
+            visit(field._cvtProperties, value, property + '.')
+            return
+          }
+
+          const row = {property, value, doc: field.doc || ''}
+          rows.push(columns.map(column => tableCell(row[column])))
+        })
+      }
+      const values = columns.includes('value') ? this._instance : undefined
+      visit(this._schema._cvtProperties, values, '')
+      return formatTable(columns, rows)
+    },
+
+    /**
      * Exports all the properties (that is the keys and their current values) as
      * a JSON string, with sensitive values masked. Sensitive values are masked
      * even if they aren't set, to avoid revealing any information.
@@ -497,7 +556,7 @@ const convict = function convict(def, opts) {
         const childKey = path.pop()
         const parentKey = path.join('.')
         const parent = walk(clone, parentKey)
-        parent[childKey] = '[Sensitive]'
+        parent[childKey] = SENSITIVE_VALUE
       })
       return JSON.stringify(clone, null, 2)
     },
